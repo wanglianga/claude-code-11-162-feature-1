@@ -156,3 +156,41 @@ export const KIND_LABEL: Record<string, string> = {
   flight: '机票',
   other: '其他',
 }
+
+export const PAYMENT_KIND_LABEL: Record<string, string> = {
+  loan_disbursement: '借款放款',
+  net_settlement: '净额结算付款',
+  repayment: '员工还款',
+  recovery_repayment: '追偿还款',
+  shared_reimbursement: '共票报销付款',
+  shared_refund: '共票退款（原路）',
+}
+
+export const SHARED_STATUS_LABEL: Record<string, { text: string; cls: string }> = {
+  open: { text: '共票进行中', cls: 'blue' },
+  adopting: { text: '部分采用/结算中', cls: 'purple' },
+  completed: { text: '整票完成', cls: 'green' },
+  cancelled: { text: '已取消', cls: 'gray' },
+  draft: { text: '份额待确认', cls: 'gray' },
+  confirmed: { text: '员工已确认', cls: 'blue' },
+  returned: { text: '退回补证', cls: 'orange' },
+  adopted: { text: '财务已采用', cls: 'green' },
+  rejected: { text: '份额已驳回', cls: 'red' },
+  withdrawn: { text: '员工已撤回', cls: 'orange' },
+  submitted: { text: '凭证待核', cls: 'orange' },
+  unknown: { text: '渠道未知', cls: 'orange' },
+  confirmed_repay: { text: '已确认', cls: 'green' },
+  pending_consent: { text: '待相关人同意', cls: 'orange' },
+  approved: { text: '已批准', cls: 'green' },
+  applied: { text: '调整已落账', cls: 'teal' },
+  recovered: { text: '已追回', cls: 'green' },
+  pending: { text: '待处理', cls: 'orange' },
+  failed: { text: '失败', cls: 'red' },
+  verified: { text: '垫付已核查', cls: 'green' },
+  disputed: { text: '垫付有异议', cls: 'red' },
+}
+
+export function sharedPill(status: string, text?: string) {
+  const m = SHARED_STATUS_LABEL[status] || { text: status, cls: 'gray' }
+  return { text: text ?? m.text, cls: m.cls }
+}

@@ -163,13 +163,18 @@ def loan_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     offset = conn.execute(
         "SELECT COALESCE(SUM(offset_cents),0) s FROM settlements WHERE loan_id=?", (row["id"],)
     ).fetchone()["s"]
+    shared_offset = conn.execute(
+        "SELECT COALESCE(SUM(amount_cents),0) s FROM shared_loan_offsets WHERE loan_id=?", (row["id"],)
+    ).fetchone()["s"]
     d["disbursed_cents"] = int(disbursed)
     d["repaid_cents"] = int(repaid)
     d["offset_cents"] = int(offset)
-    d["outstanding_cents"] = int(disbursed) - int(repaid) - int(offset)
+    d["shared_offset_cents"] = int(shared_offset)
+    d["outstanding_cents"] = int(disbursed) - int(repaid) - int(offset) - int(shared_offset)
     d["disbursed_yuan"] = cents_to_yuan(d["disbursed_cents"])
     d["repaid_yuan"] = cents_to_yuan(d["repaid_cents"])
     d["offset_yuan"] = cents_to_yuan(d["offset_cents"])
+    d["shared_offset_yuan"] = cents_to_yuan(d["shared_offset_cents"])
     d["outstanding_yuan"] = cents_to_yuan(d["outstanding_cents"])
     approver = user_by_id(conn, row["approved_by"])
     d["approved_by_name"] = approver["name"] if approver else None

@@ -31,7 +31,7 @@ def entries(limit: int = 500, user: sqlite3.Row = Depends(current_user),
             acct = r["account"]
             if ":" in acct and int(acct.split(":")[1]) in ids:
                 owned = True
-            if r["ref_type"] in ("loan", "payment", "settlement", "adjustment", "expense_line"):
+            if r["ref_type"] in ("loan", "payment", "settlement", "adjustment", "expense_line", "shared_ticket"):
                 # 通过业务实体反查 employee_id
                 owned = _ref_owned(conn, r, ids) or owned
             if not owned:
@@ -61,6 +61,14 @@ def _ref_owned(conn: sqlite3.Connection, row: sqlite3.Row, ids: set[int]) -> boo
             "SELECT r.employee_id v FROM expense_lines l JOIN reports r ON r.id=l.report_id WHERE l.id=?",
             (rid,)).fetchone()
         return bool(v and v["v"] in ids)
+    if rt == "shared_ticket":
+        t = conn.execute("SELECT payer_user_id FROM shared_tickets WHERE id=?", (rid,)).fetchone()
+        if t and t["payer_user_id"] in ids:
+            return True
+        v = conn.execute(
+            "SELECT COUNT(*) c FROM shared_shares WHERE ticket_id=? AND employee_id IN (%s)"
+            % ",".join("?" * len(ids)), (rid,) + tuple(ids)).fetchone()
+        return bool(v and v["c"] > 0)
     return False
 
 

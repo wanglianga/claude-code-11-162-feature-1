@@ -438,8 +438,340 @@ with client:
           bal2.get(f"RECOVERY_RECV:{_id('zheng')}", 0) == 0, str(bal2))
 
     # ---------------------------------------------------------------- 10. 审计（在重置前核对本轮 E2E 全部关键动作留痕）
-    section("10. 审计日志")
-    r = api("GET", "/api/ledger/audit", "admin")
+    # ---------------------------------------------------------------- 10. 多人共票 + 代垫
+    section("10. 多人共票与代垫协议（partial_occupation）：种子基线 + 全链路 + 重分/未知转账/退款/借款")
+
+    def shared_ticket(code: str, user: str = "chen") -> dict:
+        r = api("GET", "/api/shared/tickets", user)
+        tid = next(t["id"] for t in r.json()["tickets"] if t["code"] == code)
+        return api("GET", f"/api/shared/tickets/{tid}", user).json()["ticket"]
+
+    def share_of(t: dict, username: str) -> dict:
+        uid = _id(username)
+        return next(s for s in t["shares"] if s["employee_id"] == uid)
+
+    # ---- 10.1 种子 C7：900 票 A 全付，A/B 第0日、C 第3日，同事未偿 → 公司两笔合计付 A 900 ----
+    t1 = shared_ticket("SHR-2026-1204-ZZ900", "lin")
+    check("C7 共票单已完成", t1["status"] == "completed", t1["status"])
+    b1 = t1["balance"]
+    check("C7 票面 90000 / 已采用 90000 / 剩余 0（票额守恒）",
+          b1["face_cents"] == 90000 and b1["adopted_recognized_cents"] == 90000
+          and b1["remaining_cents"] == 0 and b1["allocated_active_cents"] == 90000, str(b1))
+    check("C7 原票身份唯一（receipt 900）", t1["receipt"]["receipt_no"] == "HOTEL-ZZ-JOINT-900"
+          and t1["receipt"]["total_cents"] == 90000 and t1["payer"]["username"] == "lin")
+    sA1, sB1, sC1 = share_of(t1, "lin"), share_of(t1, "sun"), share_of(t1, "zheng")
+    check("C7 三份各 300 且均 adopted/recognized 300",
+          all(s["allocated_cents"] == 30000 and s["status"] == "adopted" and s["recognized_cents"] == 30000
+              for s in (sA1, sB1, sC1)))
+    check("C7 A/B 第0日 2026-12-04 确认、C 第3日 2026-12-06 确认",
+          sA1["confirmed_at"].startswith("2026-12-04") and sB1["confirmed_at"].startswith("2026-12-04")
+          and sC1["confirmed_at"].startswith("2026-12-06"),
+          f"{sA1['confirmed_at']} / {sB1['confirmed_at']} / {sC1['confirmed_at']}")
+    check("C7 三人绑定不同行程期间且跨两个部门",
+          len({(s["trip"]["start_date"], s["trip"]["end_date"]) for s in t1["shares"]}) == 3
+          and len({s["department"] for s in t1["shares"]}) >= 2)
+    p1 = {x["name"]: x for x in t1["plan"]["payees"]}
+    check("C7 应收仅原刷卡人林晓 900（不是三人各 300）",
+          set(p1) == {"林晓"} and p1["林晓"]["role_kind"] == "card_payer"
+          and p1["林晓"]["due_cents"] == 90000 and p1["林晓"]["paid_cents"] == 90000, str(p1))
+    sh1_pays = [p for p in t1["payments"] if p["kind"] == "shared_reimbursement"]
+    check("C7 第0日付 600 + 第3日补 300 两笔均 succeeded、收款人均林晓",
+          len(sh1_pays) == 2 and {p["amount_cents"] for p in sh1_pays} == {60000, 30000}
+          and all(p["status"] == "succeeded" and p["employee_id"] == _id("lin") for p in sh1_pays),
+          str([(p["code"], p["amount_cents"], p["status"]) for p in sh1_pays]))
+    check("C7 无同事已偿确认事实", t1["plan"]["confirmed_repayment_total_cents"] == 0)
+
+    # ---- 10.2 种子 C8：B(吴迪) 已转 A(林晓) 100 经财务确认 → 付吴迪100 / 林晓800 ----
+    t2 = shared_ticket("SHR-2026-1205-ZZ100", "chen")
+    p2 = {x["name"]: x for x in t2["plan"]["payees"]}
+    check("C8 已确认同事已偿 100 → 林晓应收 800、吴迪应收 100",
+          t2["plan"]["confirmed_repayment_total_cents"] == 10000
+          and p2["林晓"]["due_cents"] == 80000 and p2["林晓"]["paid_cents"] == 80000
+          and p2["吴迪"]["role_kind"] == "colleague_repayer"
+          and p2["吴迪"]["due_cents"] == 10000 and p2["吴迪"]["paid_cents"] == 10000, str(p2))
+    scr2 = t2["colleague_repayments"][0]
+    check("C8 同事转账链独立留痕且 confirmed（回执号）",
+          scr2["code"] == "SCR-20261206-WU100" and scr2["status"] == "confirmed"
+          and scr2["receipt_ref"] == "BANK-TRF-WU-LIN-20261206-100"
+          and scr2["from_user"]["username"] == "wu" and scr2["to_user"]["username"] == "lin")
+    r = api("GET", f"/api/shared/tickets/{t2['id']}", "sun")
+    check("非共票参与员工查看 C8 → 404", r.status_code == 404, str(r.status_code))
+    r = api("GET", f"/api/shared/tickets/{t2['id']}", "wu")
+    check("参与人吴迪可查看 C8", r.status_code == 200 and r.json()["ticket"]["code"] == "SHR-2026-1205-ZZ100")
+    r = api("GET", "/api/shared/queue", "lin")
+    check("员工不能访问共票财务队列 → 403", r.status_code == 403)
+    r = api("GET", "/api/shared/queue", "wang")
+    check("出纳不能访问共票财务采用队列 → 403", r.status_code == 403)
+    r = api("POST", f"/api/shared/tickets/{t1['id']}/settle", "lin")
+    check("员工不能触发共票结算 → 403", r.status_code == 403)
+
+    # ---- 10.3 同票被另一人再次导入 + 两条路径互斥 ----
+    r = api("POST", "/api/receipts", "wu", json={
+        "receipt_no": "HOTEL-ZZ-JOINT-900", "issuer": "郑州建业商务酒店（会展中心店）",
+        "kind": "hotel", "total_cents": 90000, "file_name": "wu_again_900.jpg"})
+    check("吴迪再次导入 C7 同票 → 去重返回同一票据 created=false",
+          r.status_code == 200 and r.json()["created"] is False
+          and r.json()["receipt"]["id"] == t1["receipt"]["id"], r.text[:200])
+    r = api("POST", "/api/shared/tickets", "wu",
+            json={"receipt_id": t1["receipt"]["id"], "shares": []})
+    check("用同票再次发起共票 → 409 shared_ticket_exists 并指出原单",
+          r.status_code == 409 and r.json()["error"]["code"] == "shared_ticket_exists"
+          and r.json()["error"]["details"]["ticket_code"] == "SHR-2026-1204-ZZ900", r.text[:250])
+    r = api("POST", "/api/trips", "wu", json={"purpose": "E2E 共票同票普通单", "destinations": ["郑州"],
+                                              "start_date": "2026-12-20", "end_date": "2026-12-21"})
+    tw = r.json()["trip"]
+    api("POST", f"/api/trips/{tw['id']}/approve", "zhou", json={"scope_note": "ok", "approved_scope": {}})
+    r = api("POST", "/api/reports", "wu", json={"trip_id": tw["id"], "title": "E2E 绕路普通单"})
+    rw = r.json()["report"]
+    r = api("POST", f"/api/reports/{rw['id']}/lines", "wu", json={
+        "receipt_id": t1["receipt"]["id"], "category": "住宿费", "description": "绕开共票",
+        "payer_type": "self", "paid_cents": 90000, "business_cents": 90000, "private_cents": 0})
+    check("同票走普通报销认领 → 409 receipt_in_shared_ticket（不能另开路径）",
+          r.status_code == 409 and r.json()["error"]["code"] == "receipt_in_shared_ticket", r.text[:250])
+
+    # ---- 10.4 全新共票：分部占用协议第0日 A/B 600 先结算付 A，C 300 待 ----
+    def approved_trip(user: str, manager: str, purpose: str, s: str, e: str) -> int:
+        r = api("POST", "/api/trips", user, json={"purpose": purpose, "destinations": ["郑州"],
+                                                  "start_date": s, "end_date": e})
+        tid_ = r.json()["trip"]["id"]
+        rr = api("POST", f"/api/trips/{tid_}/approve", manager,
+                 json={"scope_note": "E2E 共票行程批准", "approved_scope": {"city": "郑州"}})
+        assert rr.status_code == 200, rr.text
+        return tid_
+
+    tripA = approved_trip("lin", "zhou", "E2E共票A林晓郑州行程", "2026-12-22", "2026-12-23")
+    tripB = approved_trip("wu", "zhou", "E2E共票B吴迪郑州行程", "2026-12-22", "2026-12-23")
+    tripC = approved_trip("sun", "li", "E2E共票C孙鹏郑州行程", "2026-12-22", "2026-12-23")
+    r = api("POST", "/api/shared/tickets", "lin", json={
+        "title": "E2E 三人共票 900（分部协议）",
+        "receipt": {"receipt_no": "E2E-SH-900-1", "issuer": "E2E郑州共票酒店", "kind": "hotel",
+                    "title": "三人合住一晚 900", "total_cents": 90000,
+                    "service_start": "2026-12-22", "service_end": "2026-12-23",
+                    "period_evidence": "账单", "file_name": "e2e_sh900.pdf"},
+        "payment_evidence_ref": "POS-E2E-SH900-LIN",
+        "service_start": "2026-12-22", "service_end": "2026-12-23",
+        "shares": [
+            {"employee_id": _id("lin"), "trip_id": tripA, "allocated_cents": 30000, "cost_center": "工程一部·施工组"},
+            {"employee_id": _id("wu"), "trip_id": tripB, "allocated_cents": 30000, "cost_center": "工程一部·安全组"},
+            {"employee_id": _id("sun"), "trip_id": tripC, "allocated_cents": 30000, "cost_center": "工程二部·测量组"},
+        ]})
+    check("创建共票成功（三人各 300）", r.status_code == 200 and r.json()["ticket"]["status"] == "open", r.text[:300])
+    t3 = r.json()["ticket"]
+    sA = share_of(t3, "lin")["id"]
+    sB = share_of(t3, "wu")["id"]
+    sC = share_of(t3, "sun")["id"]
+    r = api("POST", f"/api/shared/shares/{sA}/edit", "sun", json={"allocated_cents": 31000})
+    check("非本人不能编辑他人份额 → 403", r.status_code == 403)
+    check("员工确认 A 份额", api("POST", f"/api/shared/shares/{sA}/confirm", "lin", json={"note": "A 确认"}).status_code == 200)
+    check("员工确认 B 份额", api("POST", f"/api/shared/shares/{sB}/confirm", "wu", json={"note": "B 确认"}).status_code == 200)
+    r = api("POST", f"/api/shared/shares/{sC}/adopt", "chen",
+            json={"recognized_cents": 30000, "note": "试图采用未确认 C"})
+    check("采用未确认份额 → 409 share_not_confirmed",
+          r.status_code == 409 and r.json()["error"]["code"] == "share_not_confirmed", r.text[:200])
+    check("财务核查实际垫付凭证",
+          api("POST", f"/api/shared/tickets/{t3['id']}/verify-advance", "chen",
+              json={"verified": True, "note": "POS 凭证与卡扣款一致"}).status_code == 200)
+    r = api("POST", f"/api/shared/shares/{sA}/adopt", "chen",
+            json={"recognized_cents": 30000, "note": "A 行程合规"})
+    check("财务采用 A 300", r.status_code == 200 and r.json()["share"]["status"] == "adopted", r.text[:200])
+    r = api("POST", f"/api/shared/shares/{sB}/adopt", "chen",
+            json={"recognized_cents": 30000, "note": "B 行程合规"})
+    check("财务采用 B 300", r.status_code == 200)
+    r = api("POST", f"/api/shared/tickets/{t3['id']}/settle", "chen", json={})
+    st3 = r.json()
+    check("第0日分部结算：仅 A/B 600 已采用 → 生成一笔 600 付款给垫款人林晓",
+          len(st3["payments"]) == 1 and st3["payments"][0]["amount_cents"] == 60000
+          and st3["payments"][0]["employee_id"] == _id("lin")
+          and st3["payments"][0]["kind"] == "shared_reimbursement" and st3["loan_offset_cents"] == 0,
+          r.text[:300])
+    pay_d0 = st3["payments"][0]
+    r = api("GET", f"/api/shared/tickets/{t3['id']}/receivable", "lin")
+    plan3 = r.json()["plan"]
+    check("应收视图：林晓应付 600（C 的 300 尚未采用），600 付款指令已生成待出纳执行",
+          plan3["payees"][0]["user_id"] == _id("lin") and plan3["payees"][0]["due_cents"] == 60000
+          and plan3["payees"][0]["instructed_cents"] == 60000 and plan3["payees"][0]["paid_cents"] == 0
+          and plan3["payees"][0]["pending_delta_cents"] == 0, str(plan3["payees"]))
+    r = api("POST", f"/api/cashier/payments/{pay_d0['id']}/execute", "wang", json={})
+    check("出纳执行第0日 600 付款 → succeeded",
+          r.status_code == 200 and r.json()["payment"]["status"] == "succeeded", r.text[:200])
+    t3mid = api("GET", f"/api/shared/tickets/{t3['id']}", "chen").json()["ticket"]
+    check("第0日 A/B 份额已采用且 600 已付、C 仍待确认：整票完成闸门不放行（一人单据完成≠整票其余份额完成）",
+          t3mid["completion"]["can_complete"] is False
+          and any(b["code"] == "shares_open" for b in t3mid["completion"]["blockers"]),
+          str(t3mid["completion"]["blockers"]))
+
+    # ---- 10.5 C 要求归 400：先前 600 已采用 → 票只余 300，不得总额 1000 ----
+    r = api("POST", f"/api/shared/shares/{sC}/edit", "sun", json={"allocated_cents": 40000})
+    check("C 自行把份额 300→400 被原子剩余守卫拒绝 → 409 allocation_exceeds_remaining（剩余 300）",
+          r.status_code == 409 and r.json()["error"]["code"] == "allocation_exceeds_remaining"
+          and r.json()["error"]["details"]["remaining_cents"] == 30000, r.text[:300])
+    t3b = api("GET", f"/api/shared/tickets/{t3['id']}", "chen").json()["ticket"]
+    check("被拒后 C 份额仍为 300、三份合计仍 900", share_of(t3b, "sun")["allocated_cents"] == 30000
+          and t3b["balance"]["allocated_active_cents"] == 90000)
+    ver = t3b["version"]
+    r = api("POST", f"/api/shared/shares/{sC}/edit", "sun",
+            json={"allocated_cents": 30000, "expected_version": ver - 1})
+    check("基于过期版本的修改 → 409 shared_version_conflict（并发乐观锁）",
+          r.status_code == 409 and r.json()["error"]["code"] == "shared_version_conflict", r.text[:200])
+
+    # ---- 10.6 经相关人同意的重分 A250/B250/C400 + 已付调整 + 补差 300 ----
+    r = api("POST", f"/api/shared/tickets/{t3['id']}/reallocations", "sun", json={
+        "reason": "C（孙鹏）实际承担 400，A/B 各让 50，三方同意重分",
+        "splits": [{"share_id": sA, "allocated_cents": 25000},
+                   {"share_id": sB, "allocated_cents": 25000},
+                   {"share_id": sC, "allocated_cents": 40000}]})
+    check("C 发起重分申请", r.status_code == 200 and r.json()["reallocation"]["status"] == "pending_consent", r.text[:300])
+    ra = r.json()["reallocation"]
+    r = api("POST", f"/api/shared/reallocations/{ra['id']}/decide", "chen", json={"approve": True})
+    check("同意未齐时财务批准 → 409 reallocation_consent_incomplete（缺林晓/吴迪）",
+          r.status_code == 409 and r.json()["error"]["code"] == "reallocation_consent_incomplete"
+          and set(r.json()["error"]["details"]["missing_consent_users"]) == {"林晓", "吴迪"}, r.text[:300])
+    check("A 同意重分", api("POST", f"/api/shared/reallocations/{ra['id']}/consent", "lin",
+                           json={"decision": "consent", "note": "同意各让 50"}).status_code == 200)
+    check("B 同意重分", api("POST", f"/api/shared/reallocations/{ra['id']}/consent", "wu",
+                           json={"decision": "consent", "note": "同意"}).status_code == 200)
+    r = api("POST", f"/api/shared/reallocations/{ra['id']}/decide", "chen", json={"approve": True, "note": "同意齐全"})
+    check("财务批准重分 → approved 并落新拆分", r.status_code == 200
+          and r.json()["reallocation"]["status"] == "approved", r.text[:200])
+    t3c = api("GET", f"/api/shared/tickets/{t3['id']}", "chen").json()["ticket"]
+    sA2, sB2, sC2 = share_of(t3c, "lin"), share_of(t3c, "wu"), share_of(t3c, "sun")
+    check("重分后 A/B=250 且认定跟随核减为 250；C=400",
+          sA2["allocated_cents"] == 25000 and sA2["recognized_cents"] == 25000
+          and sB2["allocated_cents"] == 25000 and sB2["recognized_cents"] == 25000
+          and sC2["allocated_cents"] == 40000,
+          str([(s["allocated_cents"], s["recognized_cents"]) for s in t3c["shares"]]))
+    check("已付部分走调整：生成 2 条重分调整（各 delta -5000），原 600 付款保留",
+          len(t3c["adjustments"]) == 2 and all(a["delta_cents"] == -5000 and a["status"] == "applied"
+                                               for a in t3c["adjustments"])
+          and any(p["code"] == pay_d0["code"] and p["amount_cents"] == 60000 and p["status"] == "succeeded"
+                  for p in t3c["payments"]), str(t3c["adjustments"]))
+    check("C 按新 400 确认并被财务采用",
+          api("POST", f"/api/shared/shares/{sC}/confirm", "sun", json={"note": "确认 400"}).status_code == 200
+          and api("POST", f"/api/shared/shares/{sC}/adopt", "chen",
+                  json={"recognized_cents": 40000, "note": "重分后 C 合规 400"}).status_code == 200)
+    r = api("POST", f"/api/shared/tickets/{t3['id']}/settle", "chen", json={})
+    st3b = r.json()
+    check("再次结算只补差额 300（900 − 已指令 600）给林晓，不重复发起",
+          len(st3b["payments"]) == 1 and st3b["payments"][0]["amount_cents"] == 30000
+          and st3b["payments"][0]["employee_id"] == _id("lin"), r.text[:300])
+    pay_d3 = st3b["payments"][0]
+    api("POST", f"/api/cashier/payments/{pay_d3['id']}/execute", "wang", json={})
+    t3f = api("GET", f"/api/shared/tickets/{t3['id']}", "chen").json()["ticket"]
+    pf = {x["name"]: x for x in t3f["plan"]["payees"]}
+    check("重分闭环：公司最终付林晓 900（600+300 两笔真实转账），票额 900 守恒",
+          pf["林晓"]["due_cents"] == 90000 and pf["林晓"]["paid_cents"] == 90000
+          and t3f["balance"]["adopted_recognized_cents"] == 90000
+          and t3f["balance"]["remaining_cents"] == 0, str(pf))
+    r = api("POST", f"/api/shared/tickets/{t3['id']}/complete", "chen", json={})
+    check("整票完成闸门通过 → completed（三份份额全部终态、付款结清）",
+          r.status_code == 200 and r.json()["ticket"]["status"] == "completed", r.text[:250])
+
+    # ---- 10.7 未知同事转账不改收款人；渠道查询确认后才进入应收 ----
+    tripD_A = approved_trip("lin", "zhou", "E2E已偿A", "2026-12-26", "2026-12-27")
+    tripD_B = approved_trip("wu", "zhou", "E2E已偿B", "2026-12-26", "2026-12-27")
+    tripD_C = approved_trip("he", "li", "E2E已偿C何静", "2026-12-26", "2026-12-27")
+    r = api("POST", "/api/shared/tickets", "lin", json={
+        "title": "E2E 同事已偿未知→确认",
+        "receipt": {"receipt_no": "E2E-SH-900-2", "issuer": "E2E转账演示酒店", "kind": "hotel",
+                    "total_cents": 90000, "service_start": "2026-12-26", "service_end": "2026-12-27"},
+        "payment_evidence_ref": "POS-E2E-2",
+        "shares": [
+            {"employee_id": _id("lin"), "trip_id": tripD_A, "allocated_cents": 30000},
+            {"employee_id": _id("wu"), "trip_id": tripD_B, "allocated_cents": 30000},
+            {"employee_id": _id("he"), "trip_id": tripD_C, "allocated_cents": 30000}]})
+    t4 = r.json()["ticket"]
+    api("POST", f"/api/shared/tickets/{t4['id']}/verify-advance", "chen", json={"verified": True})
+    for uname, sid_ in [("lin", share_of(t4, "lin")["id"]), ("wu", share_of(t4, "wu")["id"]),
+                        ("he", share_of(t4, "he")["id"])]:
+        api("POST", f"/api/shared/shares/{sid_}/confirm", uname, json={})
+        api("POST", f"/api/shared/shares/{sid_}/adopt", "chen", json={"recognized_cents": 30000})
+    r = api("POST", f"/api/shared/tickets/{t4['id']}/repayments", "wu", json={
+        "amount_cents": 10000, "receipt_ref": "E2E-TRF-WU-LIN-UNKNOWN", "sim_script": "unknown_then_ok"})
+    scr_u = r.json()["repayment"]
+    check("同事转账回执登记后渠道状态 unknown", scr_u["status"] == "unknown", scr_u["status"])
+    plan_u = api("GET", f"/api/shared/tickets/{t4['id']}/receivable", "chen").json()["plan"]
+    check("未知转账不计入已偿：林晓应收仍 900、吴迪无应收",
+          plan_u["confirmed_repayment_total_cents"] == 0
+          and {p["user_id"]: p["due_cents"] for p in plan_u["payees"]}.get(_id("lin")) == 90000
+          and all(p["user_id"] != _id("wu") for p in plan_u["payees"]), str(plan_u["payees"]))
+    r = api("POST", f"/api/shared/repayments/{scr_u['id']}/verify", "chen",
+            json={"confirmed": True, "note": "财务想直接确认未知回执"})
+    check("渠道未知时财务直接确认 → 409 repayment_channel_unknown",
+          r.status_code == 409 and r.json()["error"]["code"] == "repayment_channel_unknown", r.text[:200])
+    r = api("POST", f"/api/shared/repayments/{scr_u['id']}/query", "wang")
+    check("第 1 次渠道查询仍 unknown", r.json()["repayment"]["status"] == "unknown")
+    r = api("POST", f"/api/shared/repayments/{scr_u['id']}/query", "wang")
+    check("第 2 次查询渠道确认 confirmed",
+          r.json()["repayment"]["status"] == "confirmed" and bool(r.json()["repayment"]["gateway_ref"]))
+    plan_c = api("GET", f"/api/shared/tickets/{t4['id']}/receivable", "chen").json()["plan"]
+    dues = {p["user_id"]: p["due_cents"] for p in plan_c["payees"]}
+    check("确认后应收改为林晓 800 / 吴迪 100（与种子 C8 同规则）",
+          dues.get(_id("lin")) == 80000 and dues.get(_id("wu")) == 10000, str(dues))
+    r = api("POST", f"/api/shared/tickets/{t4['id']}/settle", "chen", json={})
+    settle4 = r.json()
+    check("结算生成两笔付款（林晓800、吴迪100）",
+          sorted((p["employee_id"], p["amount_cents"]) for p in settle4["payments"])
+          == sorted([(_id("lin"), 80000), (_id("wu"), 10000)]), str(settle4["payments"]))
+    for p in settle4["payments"]:
+        api("POST", f"/api/cashier/payments/{p['id']}/execute", "wang", json={})
+    t4f = api("GET", f"/api/shared/tickets/{t4['id']}", "chen").json()["ticket"]
+    paid4 = {p["employee_id"]: p["amount_cents"] for p in t4f["payments"] if p["status"] == "succeeded"}
+    check("T4 公司实付合计 900（林晓800+吴迪100），员工间事实另链",
+          paid4.get(_id("lin")) == 80000 and paid4.get(_id("wu")) == 10000
+          and t4f["plan"]["company_paid_total_cents"] == 90000, str(paid4))
+
+    # ---- 10.8 A 同时有基础借款：按 net-offset 只抵扣一次，不重复冲借款 ----
+    tripL = approved_trip("lin", "zhou", "E2E共票A基础借款行程", "2026-12-28", "2026-12-29")
+    r = api("POST", "/api/loans", "lin", json={"trip_id": tripL, "requested_cents": 30000, "reason": "E2E共票基础借款"})
+    ln_sh = r.json()["loan"]
+    r = api("POST", f"/api/finance/loans/{ln_sh['id']}/approve", "chen", json={"approved_cents": 30000})
+    disb = r.json()["payment"]
+    r = api("POST", f"/api/cashier/payments/{disb['id']}/execute", "wang", json={})
+    check("A 基础借款 300 已放款到账", r.json()["payment"]["status"] == "succeeded")
+    tripLB = approved_trip("wu", "zhou", "E2E借款票B", "2026-12-28", "2026-12-29")
+    tripLC = approved_trip("he", "li", "E2E借款票C", "2026-12-28", "2026-12-29")
+    r = api("POST", "/api/shared/tickets", "lin", json={
+        "title": "E2E 共票 + A 基础借款净额抵扣",
+        "receipt": {"receipt_no": "E2E-SH-LOAN-900", "issuer": "E2E借款抵扣酒店", "kind": "hotel",
+                    "total_cents": 90000, "service_start": "2026-12-28", "service_end": "2026-12-29"},
+        "payment_evidence_ref": "POS-E2E-LOAN",
+        "shares": [
+            {"employee_id": _id("lin"), "trip_id": tripL, "allocated_cents": 30000},
+            {"employee_id": _id("wu"), "trip_id": tripLB, "allocated_cents": 30000},
+            {"employee_id": _id("he"), "trip_id": tripLC, "allocated_cents": 30000}]})
+    t5 = r.json()["ticket"]
+    api("POST", f"/api/shared/tickets/{t5['id']}/verify-advance", "chen", json={"verified": True})
+    for uname, sid_ in [("lin", share_of(t5, "lin")["id"]), ("wu", share_of(t5, "wu")["id"]),
+                        ("he", share_of(t5, "he")["id"])]:
+        api("POST", f"/api/shared/shares/{sid_}/confirm", uname, json={})
+        api("POST", f"/api/shared/shares/{sid_}/adopt", "chen", json={"recognized_cents": 30000})
+    r = api("POST", f"/api/shared/tickets/{t5['id']}/settle", "chen", json={})
+    s5 = r.json()
+    check("共票结算对 A 本人 300 份额抵基础借款 300（loan_offset=30000），现金只付 A 600",
+          s5["loan_offset_cents"] == 30000 and len(s5["payments"]) == 1
+          and s5["payments"][0]["employee_id"] == _id("lin") and s5["payments"][0]["amount_cents"] == 60000,
+          r.text[:300])
+    api("POST", f"/api/cashier/payments/{s5['payments'][0]['id']}/execute", "wang", json={})
+    r = api("GET", f"/api/loans/{ln_sh['id']}", "lin")
+    loan_after = r.json()["loan"]
+    check("基础借款经共票抵扣后未清=0、shared_offset=30000、状态 settled（未在普通结算重复冲）",
+          loan_after["outstanding_cents"] == 0 and loan_after["shared_offset_cents"] == 30000
+          and loan_after["status"] == "settled", str({k: loan_after.get(k) for k in
+          ("outstanding_cents", "shared_offset_cents", "offset_cents", "status")}))
+    r2 = api("POST", f"/api/shared/tickets/{t5['id']}/settle", "chen", json={})
+    check("重复结算幂等：不生成新付款、不第二次冲借款",
+          r2.status_code == 200 and r2.json()["payments"] == [] and r2.json()["loan_offset_cents"] == 0,
+          r2.text[:200])
+    r = api("GET", "/api/ledger/balances", "admin")
+    check("共票全链路后台账仍借贷平衡", r.json()["trial_balance"]["balanced"], str(r.json()["trial_balance"]))
+    r = api("GET", "/api/shared/receivables", "lin")
+    codes = {i["ticket_code"] for i in r.json()["items"]}
+    check("林晓实际应收总览含种子 C7/C8",
+          {"SHR-2026-1204-ZZ900", "SHR-2026-1205-ZZ100"} <= codes, str(sorted(codes))[:300])
+
+    # ---------------------------------------------------------------- 11. 审计日志
+    section("11. 审计日志")
+    r = api("GET", "/api/ledger/audit?limit=1000", "admin")
     actions = {l["action"] for l in r.json()["logs"]}
     for must in ["trip.approve", "loan.approve", "payment.succeeded", "line.approve",
                  "line.return", "line.supplement", "settlement.create", "report.close",
@@ -447,23 +779,44 @@ with client:
         check(f"审计记录含 {must}", must in actions, str(sorted(actions))[:400])
 
     # ---------------------------------------------------------------- 11. 演示动作 + 重置
-    section("11. 演示剧本动作端点（重置后逐个真实执行）")
+    section("12. 演示剧本动作端点（重置后逐个真实执行，含 5 个共票剧本）")
     r = api("POST", "/api/demo/reset", "admin", json={})
     check("管理员重置演示数据", r.status_code == 200 and r.json()["counts"]["users"] == 10, r.text[:200])
     # 重置会清空 sessions，重新登录 admin 取得新令牌
     r = client.post("/api/auth/login", json={"username": "admin", "password": "demo1234"})
     token["admin"] = r.json()["token"]
-    for key in ["private-stay", "file-rename", "duplicate-receipt", "self-approve",
-                "manager-change", "receipt-lost", "denial-chain"]:
+    demo_keys = ["private-stay", "file-rename", "duplicate-receipt", "self-approve",
+                 "manager-change", "receipt-lost", "denial-chain",
+                 "shared-duplicate-import", "shared-withdraw-paid", "shared-different-trips",
+                 "shared-refund-payer", "shared-concurrent-edit"]
+    demo_results = {}
+    for key in demo_keys:
         r = api("POST", "/api/demo/action", "admin", json={"key": key})
         ok = r.status_code == 200 and r.json()["ok"] and r.json()["result"]["ok"]
         nsteps = len(r.json().get("result", {}).get("steps", [])) if r.status_code == 200 else 0
         check(f"演示动作 {key} 执行成功（{nsteps} 步）", ok, r.text[:300])
+        if r.status_code == 200:
+            demo_results[key] = r.json()["result"]
+    wd = demo_results.get("shared-withdraw-paid", {}).get("facts", {})
+    check("剧本 A撤回B已付：B 已采用付 300、A withdrawn、采用余额 300/剩余 300",
+          wd.get("b_status") == "adopted" and wd.get("a_status") == "withdrawn"
+          and wd.get("adopted_cents") == 30000 and wd.get("remaining_cents") == 30000
+          and wd.get("paid_cents") == 30000, str(wd))
+    rf = demo_results.get("shared-refund-payer", {}).get("facts", {})
+    check("剧本退款原路：退款 300 且收款人=林晓",
+          rf.get("refund_cents") == 30000 and rf.get("refund_to") == "林晓", str(rf))
+    cc = demo_results.get("shared-concurrent-edit", {}).get("facts", {})
+    outs = cc.get("outcomes", [])
+    check("剧本并发修改：一成一拒（allocation_exceeds_remaining），最终合计 700/剩余 200",
+          len(outs) == 2 and any(o.get("result") == "success" for o in outs)
+          and any(o.get("code") == "allocation_exceeds_remaining" for o in outs)
+          and cc.get("final_allocated_cents") == 70000 and cc.get("remaining_cents") == 20000, str(cc))
     r = api("GET", "/api/meta/scenarios")
-    check("场景目录含 7 个剧本", len(r.json()["scenarios"]) == 7)
+    check("场景目录含 12 个剧本（7 主任务 + 5 共票）", len(r.json()["scenarios"]) == 12,
+          str([s["key"] for s in r.json()["scenarios"]]))
 
     # 重置后的演示链也应留下关键审计
-    r = api("GET", "/api/ledger/audit", "admin")
+    r = api("GET", "/api/ledger/audit?limit=1000", "admin")
     actions_after = {l["action"] for l in r.json()["logs"]}
     for must in ["org.change_manager", "line.deny_after_settlement", "report.close",
                  "repayment.submit", "receipt.dedup"]:

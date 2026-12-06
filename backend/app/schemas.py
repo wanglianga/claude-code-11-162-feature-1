@@ -131,3 +131,92 @@ class RepaymentIn(BaseIn):
 
 class DemoActionIn(BaseIn):
     key: str
+
+
+# ---------------------------------------------------------------- 多人共票
+
+class SharedShareIn(BaseIn):
+    employee_id: int
+    trip_id: int
+    allocated_cents: Cents = Field(gt=0)
+    cost_center: str = ""
+
+
+class SharedTicketIn(BaseIn):
+    receipt_id: int | None = None
+    receipt: ReceiptIn | None = None
+    title: str = ""
+    kind: str = "hotel"
+    payer_user_id: int | None = None
+    payment_evidence_ref: str = ""
+    paid_cents: OptCents = None
+    service_start: str | None = None
+    service_end: str | None = None
+    shares: list[SharedShareIn] = Field(default_factory=list)
+
+
+class ShareAmountIn(BaseIn):
+    allocated_cents: Cents = Field(ge=0)
+    expected_version: int | None = None
+
+
+class ShareConfirmIn(BaseIn):
+    note: str = ""
+
+
+class ShareSupplementIn(BaseIn):
+    evidence: str = Field(min_length=2)
+
+
+class ShareVerifyIn(BaseIn):
+    recognized_cents: Cents = Field(ge=0)
+    note: str = ""
+
+
+class ShareReturnIn(BaseIn):
+    reason: str = Field(min_length=2)
+
+
+class AdvanceVerifyIn(BaseIn):
+    verified: bool = True
+    note: str = ""
+
+
+class ColleagueRepayIn(BaseIn):
+    share_id: int | None = None
+    amount_cents: Cents = Field(gt=0)
+    receipt_ref: str = ""
+    note: str = ""
+    sim_script: str = "normal"
+
+
+class ColleagueVerifyIn(BaseIn):
+    confirmed: bool = True
+    note: str = ""
+
+
+class SharedRefundIn(BaseIn):
+    amount_cents: Cents = Field(gt=0)
+    reason: str = ""
+    receipt_ref: str = ""
+    sim_script: str = "normal"
+
+
+class ReallocItemIn(BaseIn):
+    share_id: int
+    allocated_cents: Cents = Field(ge=0)
+
+
+class ReallocIn(BaseIn):
+    splits: list[ReallocItemIn] = Field(min_length=1)
+    reason: str = Field(min_length=2)
+
+
+class ConsentIn(BaseIn):
+    decision: str = "consent"  # consent | reject
+    note: str = ""
+
+
+class ReallocDecideIn(BaseIn):
+    approve: bool = True
+    note: str = ""

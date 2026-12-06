@@ -46,8 +46,8 @@ export default function DemoPage() {
       <div className="doc-banner">
         <div style={{ fontSize: 34 }}>🎬</div>
         <div className="grow">
-          <h2>六大业务场景 · 可一键真实执行</h2>
-          <p>每个剧本都在后端真实调用领域服务与本地收付款模拟，被规则拒绝的动作也会原样展示；所有结果均可在「事实台账」复核。</p>
+          <h2>十二个业务场景 · 可一键真实执行</h2>
+          <p>七大主任务场景（净额结清/争票/回执丢失/追偿）与五个多人共票必演场景（同票再导入、A撤回B已付、三人不同行程、退款原路、并发改剩余）；每个剧本都在后端真实调用领域服务与本地收付款模拟，被规则拒绝的动作也会原样展示；所有结果均可在「事实台账」与「多人共票」页复核。</p>
         </div>
         {isAdmin && <Btn variant="warn" disabled={resetting} onClick={reset}>{resetting ? '重置中…' : '♻️ 重置基线数据'}</Btn>}
       </div>

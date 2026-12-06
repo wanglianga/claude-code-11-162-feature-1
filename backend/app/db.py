@@ -222,7 +222,8 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     id INTEGER PRIMARY KEY,
     code TEXT NOT NULL UNIQUE,
     direction TEXT NOT NULL CHECK(direction IN ('out','in')),
-    kind TEXT NOT NULL CHECK(kind IN ('loan_disbursement','net_settlement','repayment','recovery_repayment')),
+    kind TEXT NOT NULL CHECK(kind IN ('loan_disbursement','net_settlement','repayment','recovery_repayment',
+                                      'shared_reimbursement','shared_refund')),
     employee_id INTEGER NOT NULL REFERENCES users(id),
     amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
     status TEXT NOT NULL DEFAULT 'pending'
@@ -238,6 +239,8 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     report_id INTEGER REFERENCES reports(id),
     settlement_id INTEGER REFERENCES settlements(id),
     adjustment_id INTEGER REFERENCES adjustments(id),
+    shared_ticket_id INTEGER,
+    shared_adjustment_id INTEGER,
     created_by INTEGER REFERENCES users(id),
     executed_by INTEGER REFERENCES users(id),
     executed_at TEXT,
@@ -277,6 +280,183 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at);
+
+-- ================================================================
+-- 多人共票 + 代垫协议（partial_occupation：已确认份额先占票额，剩余票额跨单维护）
+-- 原票身份/票面金额/实付凭证/实际垫款人在 shared_tickets 上各只有一份；
+-- 费用归属落到每个员工「已批准公务行程」的 shared_shares；
+-- 员工间已偿事实 shared_colleague_repayments 与公司付款 payment_orders 分别留链。
+-- ================================================================
+
+CREATE TABLE IF NOT EXISTS shared_tickets (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    receipt_id INTEGER NOT NULL UNIQUE REFERENCES receipts(id),
+    title TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'hotel',
+    face_cents INTEGER NOT NULL CHECK(face_cents > 0),
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    service_start TEXT,
+    service_end TEXT,
+    payer_user_id INTEGER NOT NULL REFERENCES users(id),
+    paid_cents INTEGER NOT NULL CHECK(paid_cents > 0),
+    payment_evidence_ref TEXT NOT NULL DEFAULT '',
+    advance_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(advance_status IN ('pending','verified','disputed')),
+    advance_verified_by INTEGER REFERENCES users(id),
+    advance_verified_at TEXT,
+    advance_note TEXT NOT NULL DEFAULT '',
+    protocol TEXT NOT NULL DEFAULT 'partial_occupation',
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','adopting','completed','cancelled')),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_shared_tickets_payer ON shared_tickets(payer_user_id);
+CREATE INDEX IF NOT EXISTS idx_shared_tickets_status ON shared_tickets(status);
+
+CREATE TABLE IF NOT EXISTS shared_shares (
+    id INTEGER PRIMARY KEY,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    employee_id INTEGER NOT NULL REFERENCES users(id),
+    trip_id INTEGER NOT NULL REFERENCES trips(id),
+    seq INTEGER NOT NULL DEFAULT 1,
+    department TEXT NOT NULL DEFAULT '',
+    cost_center TEXT NOT NULL DEFAULT '',
+    allocated_cents INTEGER NOT NULL CHECK(allocated_cents >= 0),
+    status TEXT NOT NULL DEFAULT 'draft'
+        CHECK(status IN ('draft','confirmed','returned','adopted','rejected','withdrawn')),
+    confirm_note TEXT NOT NULL DEFAULT '',
+    confirmed_at TEXT,
+    returned_reason TEXT NOT NULL DEFAULT '',
+    return_count INTEGER NOT NULL DEFAULT 0,
+    supplement_evidence TEXT NOT NULL DEFAULT '',
+    recognized_cents INTEGER,
+    verify_note TEXT NOT NULL DEFAULT '',
+    verified_by INTEGER REFERENCES users(id),
+    verified_at TEXT,
+    withdraw_reason TEXT NOT NULL DEFAULT '',
+    withdrawn_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(ticket_id, employee_id)
+);
+CREATE INDEX IF NOT EXISTS idx_shared_shares_ticket ON shared_shares(ticket_id);
+CREATE INDEX IF NOT EXISTS idx_shared_shares_employee ON shared_shares(employee_id);
+CREATE INDEX IF NOT EXISTS idx_shared_shares_trip ON shared_shares(trip_id);
+CREATE INDEX IF NOT EXISTS idx_shared_shares_status ON shared_shares(status);
+
+CREATE TABLE IF NOT EXISTS shared_colleague_repayments (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    share_id INTEGER NOT NULL REFERENCES shared_shares(id),
+    from_user_id INTEGER NOT NULL REFERENCES users(id),
+    to_user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    receipt_ref TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'submitted'
+        CHECK(status IN ('submitted','unknown','confirmed','rejected')),
+    sim_script TEXT NOT NULL DEFAULT 'normal',
+    sim_step INTEGER NOT NULL DEFAULT 0,
+    query_count INTEGER NOT NULL DEFAULT 0,
+    gateway_ref TEXT NOT NULL DEFAULT '',
+    verified_by INTEGER REFERENCES users(id),
+    verified_at TEXT,
+    reject_reason TEXT NOT NULL DEFAULT '',
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scr_ticket ON shared_colleague_repayments(ticket_id);
+CREATE INDEX IF NOT EXISTS idx_scr_share ON shared_colleague_repayments(share_id);
+CREATE INDEX IF NOT EXISTS idx_scr_from ON shared_colleague_repayments(from_user_id);
+
+CREATE TABLE IF NOT EXISTS shared_refunds (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    reason TEXT NOT NULL DEFAULT '',
+    receipt_ref TEXT NOT NULL DEFAULT '',
+    refund_to_user_id INTEGER NOT NULL REFERENCES users(id),
+    payment_id INTEGER REFERENCES payment_orders(id),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','confirmed','failed')),
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    confirmed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_srf_ticket ON shared_refunds(ticket_id);
+
+CREATE TABLE IF NOT EXISTS shared_reallocations (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    requested_by INTEGER NOT NULL REFERENCES users(id),
+    reason TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending_consent'
+        CHECK(status IN ('pending_consent','approved','rejected','cancelled')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    decided_by INTEGER REFERENCES users(id),
+    decided_at TEXT,
+    decision_note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sra_ticket ON shared_reallocations(ticket_id);
+
+CREATE TABLE IF NOT EXISTS shared_realloc_consents (
+    id INTEGER PRIMARY KEY,
+    reallocation_id INTEGER NOT NULL REFERENCES shared_reallocations(id) ON DELETE CASCADE,
+    share_id INTEGER NOT NULL REFERENCES shared_shares(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    decision TEXT NOT NULL CHECK(decision IN ('consent','reject')),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(reallocation_id, share_id)
+);
+CREATE INDEX IF NOT EXISTS idx_src_realloc ON shared_realloc_consents(reallocation_id);
+
+CREATE TABLE IF NOT EXISTS shared_adjustments (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    share_id INTEGER REFERENCES shared_shares(id),
+    employee_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents >= 0),
+    delta_cents INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'realloc'
+        CHECK(kind IN ('realloc','downward','recovery','supplement')),
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','applied','recovered')),
+    payment_id INTEGER REFERENCES payment_orders(id),
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sadj_ticket ON shared_adjustments(ticket_id);
+CREATE INDEX IF NOT EXISTS idx_sadj_employee ON shared_adjustments(employee_id);
+
+CREATE TABLE IF NOT EXISTS shared_loan_offsets (
+    id INTEGER PRIMARY KEY,
+    ticket_id INTEGER NOT NULL REFERENCES shared_tickets(id) ON DELETE CASCADE,
+    share_id INTEGER NOT NULL REFERENCES shared_shares(id),
+    loan_id INTEGER NOT NULL REFERENCES loans(id),
+    employee_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    ledger_event_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(ticket_id, loan_id)
+);
+CREATE INDEX IF NOT EXISTS idx_slo_loan ON shared_loan_offsets(loan_id);
 """
 
 

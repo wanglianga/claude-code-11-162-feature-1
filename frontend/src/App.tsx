@@ -7,6 +7,7 @@ import TripsPage from './pages/TripsPage'
 import ReceiptsPage from './pages/ReceiptsPage'
 import ReportsListPage from './pages/ReportsListPage'
 import ReportDetailPage from './pages/ReportDetailPage'
+import SharedPage from './pages/SharedPage'
 import LoansPage from './pages/LoansPage'
 import FinancePage from './pages/FinancePage'
 import CashierPage from './pages/CashierPage'
@@ -29,6 +30,7 @@ const NAV_ITEMS: NavItem[] = [
     roles: ['employee', 'manager', 'finance', 'cashier', 'admin'], group: '业务流程' },
   { to: '/receipts', label: '票据库', ico: '🧾', roles: ['employee', 'manager', 'finance', 'cashier', 'admin'] },
   { to: '/reports', label: '报销单', ico: '📑', roles: ['employee', 'manager', 'finance', 'cashier', 'admin'] },
+  { to: '/shared', label: '多人共票', ico: '👥', roles: ['employee', 'manager', 'finance', 'cashier', 'admin'], group: '业务流程' },
   { to: '/loans', label: '借款与待还', ico: '💰', roles: ['employee', 'manager', 'finance', 'cashier', 'admin'] },
   { to: '/finance', label: '财务复核 / 结算', ico: '✅', roles: ['finance', 'admin'], group: '财务与资金' },
   { to: '/cashier', label: '出纳收付', ico: '🏦', roles: ['cashier', 'admin'] },
@@ -40,6 +42,7 @@ const NAV_ITEMS: NavItem[] = [
 const TITLES: [string, string][] = [
   ['/reports/', '报销单详情'],
   ['/reports', '报销单'],
+  ['/shared', '多人共票与代垫'],
   ['/trips', '行程申请与审批'],
   ['/receipts', '票据库（结构化样例）'],
   ['/loans', '借款、到账与待还'],
@@ -109,6 +112,7 @@ function Shell() {
             <Route path="/receipts" element={<ReceiptsPage />} />
             <Route path="/reports" element={<ReportsListPage />} />
             <Route path="/reports/:id" element={<ReportDetailPage />} />
+            <Route path="/shared" element={<SharedPage />} />
             <Route path="/loans" element={<LoansPage />} />
             <Route path="/finance" element={<FinancePage />} />
             <Route path="/cashier" element={<CashierPage />} />
@@ -118,7 +122,7 @@ function Shell() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           <div className="footer-note">
-            宏基建工集团有限公司（虚构） · 政策编号 HJ-TRAVEL-2026-V1 · 金额以 SQLite 整数分记账 · 结算协议：净额结清
+            宏基建工集团有限公司（虚构） · 政策编号 HJ-TRAVEL-2026-V1 · 金额以 SQLite 整数分记账 · 单人报销：净额结清协议 · 多人共票：分部占用协议
           </div>
         </main>
       </div>

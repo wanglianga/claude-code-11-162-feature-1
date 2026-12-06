@@ -98,7 +98,7 @@ export interface PaymentOrder {
   id: number
   code: string
   direction: 'out' | 'in'
-  kind: 'loan_disbursement' | 'net_settlement' | 'repayment' | 'recovery_repayment'
+  kind: 'loan_disbursement' | 'net_settlement' | 'repayment' | 'recovery_repayment' | 'shared_reimbursement' | 'shared_refund'
   employee_id: number
   employee_name?: string
   amount_cents: number
@@ -115,6 +115,7 @@ export interface PaymentOrder {
   report_id?: number | null
   settlement_id?: number | null
   adjustment_id?: number | null
+  shared_ticket_id?: number | null
   created_by_name?: string
   executed_by_name?: string
   executed_at?: string | null
@@ -233,6 +234,259 @@ export interface Scenario {
   title: string
   desc: string
   icon: string
+}
+
+// ---------------------------------------------------------------- 多人共票
+
+export type SharedTicketStatus = 'open' | 'adopting' | 'completed' | 'cancelled'
+export type SharedShareStatus = 'draft' | 'confirmed' | 'returned' | 'adopted' | 'rejected' | 'withdrawn'
+export type ColleagueRepayStatus = 'submitted' | 'unknown' | 'confirmed' | 'rejected'
+export type SharedRefundStatus = 'pending' | 'confirmed' | 'failed'
+export type ReallocStatus = 'pending_consent' | 'approved' | 'rejected' | 'cancelled'
+
+export interface SharedBalance {
+  face_cents: number
+  refunded_cents: number
+  net_quota_cents: number
+  allocated_active_cents: number
+  remaining_cents: number
+  adopted_recognized_cents: number
+  confirmed_pending_cents: number
+  draft_cents: number
+  occupied_locked_cents: number
+  face_yuan?: string
+  remaining_yuan?: string
+}
+
+export interface SharedPayee {
+  user_id: number
+  name: string
+  role_kind: 'card_payer' | 'colleague_repayer'
+  due_cents: number
+  gross_cents: number
+  loan_offset_cents: number
+  account_label: string
+  instructed_cents?: number
+  paid_cents?: number
+  pending_delta_cents?: number
+}
+
+export interface SharedPlan {
+  recognized_total_cents: number
+  confirmed_repayment_total_cents: number
+  payer_gross_cents: number
+  loan_offset_cents: number
+  loan_candidate?: { loan_id: number; code: string; balance_cents: number; own_recognized_cents: number; proposed_offset_cents: number } | null
+  payees: SharedPayee[]
+  repay_facts: any[]
+  company_paid_total_cents: number
+  company_instructed_total_cents: number
+}
+
+export interface SharedShare {
+  id: number
+  ticket_id: number
+  employee_id: number
+  trip_id: number
+  seq: number
+  department: string
+  cost_center: string
+  allocated_cents: number
+  allocated_yuan?: string
+  status: SharedShareStatus
+  confirm_note: string
+  confirmed_at?: string | null
+  returned_reason: string
+  return_count: number
+  supplement_evidence: string
+  recognized_cents: number | null
+  recognized_yuan?: string | null
+  verify_note: string
+  verified_by?: number | null
+  verified_at?: string | null
+  withdraw_reason: string
+  withdrawn_at?: string | null
+  version: number
+  created_at: string
+  updated_at: string
+  employee?: UserBrief
+  trip?: { id: number; code: string; purpose: string; start_date: string; end_date: string; status: string; scope_note: string } | null
+  repayments?: ColleagueRepayment[]
+  adjustments?: SharedAdjustment[]
+}
+
+export interface ColleagueRepayment {
+  id: number
+  code: string
+  ticket_id: number
+  share_id: number
+  from_user_id: number
+  to_user_id: number
+  amount_cents: number
+  amount_yuan?: string
+  receipt_ref: string
+  note: string
+  status: ColleagueRepayStatus
+  sim_script: string
+  query_count: number
+  gateway_ref: string
+  verified_at?: string | null
+  reject_reason: string
+  created_at: string
+  updated_at: string
+  from_user?: UserBrief | null
+  to_user?: UserBrief | null
+}
+
+export interface SharedRefund {
+  id: number
+  code: string
+  ticket_id: number
+  amount_cents: number
+  amount_yuan?: string
+  reason: string
+  receipt_ref: string
+  refund_to_user_id: number
+  payment_id?: number | null
+  status: SharedRefundStatus
+  created_at: string
+  confirmed_at?: string | null
+  refund_to_user?: UserBrief | null
+  payment?: SharedPaymentBrief | null
+}
+
+export interface SharedPaymentBrief {
+  id: number
+  code: string
+  kind: string
+  status: string
+  direction: string
+  employee_id: number
+  employee_name: string
+  amount_cents: number
+  amount_yuan: string
+  account_label: string
+  receipt_ref: string
+  gateway_ref: string
+  query_count: number
+  sim_script: string
+  settled_at?: string | null
+}
+
+export interface SharedAdjustment {
+  id: number
+  code: string
+  ticket_id: number
+  share_id?: number | null
+  employee_id: number
+  amount_cents: number
+  amount_yuan?: string
+  delta_cents: number
+  delta_yuan?: string
+  kind: string
+  reason: string
+  status: 'open' | 'applied' | 'recovered'
+  payment_id?: number | null
+  created_at: string
+  resolved_at?: string | null
+  employee?: UserBrief
+  payment?: SharedPaymentBrief | null
+}
+
+export interface ReallocConsent {
+  id: number
+  reallocation_id: number
+  share_id: number
+  user_id: number
+  decision: 'consent' | 'reject'
+  note: string
+  created_at: string
+  user?: UserBrief | null
+  share_employee?: UserBrief | null
+}
+
+export interface SharedReallocation {
+  id: number
+  code: string
+  ticket_id: number
+  requested_by: number
+  reason: string
+  payload: { share_id: number; allocated_cents: number }[]
+  status: ReallocStatus
+  created_at: string
+  updated_at: string
+  decided_by?: number | null
+  decided_at?: string | null
+  decision_note: string
+  requested_by_user?: UserBrief | null
+  decided_by_name?: string | null
+  consents?: ReallocConsent[]
+}
+
+export interface SharedCompletion {
+  can_complete: boolean
+  blockers: { code: string; message: string }[]
+  counts: Record<string, number>
+}
+
+export interface SharedTicket {
+  id: number
+  code: string
+  receipt_id: number
+  title: string
+  kind: string
+  face_cents: number
+  face_yuan?: string
+  currency: string
+  service_start?: string | null
+  service_end?: string | null
+  payer_user_id: number
+  paid_cents: number
+  paid_yuan?: string
+  payment_evidence_ref: string
+  advance_status: 'pending' | 'verified' | 'disputed'
+  advance_verified_at?: string | null
+  advance_note: string
+  protocol: string
+  status: SharedTicketStatus
+  version: number
+  created_at: string
+  updated_at: string
+  closed_at?: string | null
+  payer?: UserBrief
+  payer_account_label?: string
+  created_by_name?: string
+  receipt?: Receipt | null
+  balance: SharedBalance
+  shares?: SharedShare[]
+  colleague_repayments?: ColleagueRepayment[]
+  refunds?: SharedRefund[]
+  reallocations?: SharedReallocation[]
+  adjustments?: SharedAdjustment[]
+  payments?: SharedPaymentBrief[]
+  plan?: SharedPlan
+  completion?: SharedCompletion
+  share_count?: number
+  action_flags?: string[]
+}
+
+export interface ReceivableItem {
+  ticket_id: number
+  ticket_code: string
+  title: string
+  receipt_no: string
+  role_kind: 'card_payer' | 'colleague_repayer'
+  payee_user_id: number
+  payee_name: string
+  due_cents: number
+  due_yuan: string
+  paid_cents: number
+  paid_yuan: string
+  pending_cents: number
+  pending_yuan: string
+  loan_offset_cents: number
+  ticket_status: SharedTicketStatus
+  version: number
 }
 
 export interface DemoStep {

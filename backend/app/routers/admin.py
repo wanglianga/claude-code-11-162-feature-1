@@ -55,7 +55,9 @@ def demo_reset(user: sqlite3.Row = Depends(ADMIN), conn: sqlite3.Connection = De
     reset_demo(conn)
     counts = {}
     for t in ("users", "trips", "receipts", "reports", "expense_lines", "loans",
-              "settlements", "payment_orders", "adjustments", "ledger_entries", "audit_logs"):
+              "settlements", "payment_orders", "adjustments", "ledger_entries", "audit_logs",
+              "shared_tickets", "shared_shares", "shared_colleague_repayments", "shared_refunds",
+              "shared_reallocations", "shared_adjustments", "shared_loan_offsets"):
         counts[t] = conn.execute(f"SELECT COUNT(*) c FROM {t}").fetchone()["c"]
     return {"ok": True, "seed_version": "hj-travel-demo-v1-20261206", "counts": counts}
 

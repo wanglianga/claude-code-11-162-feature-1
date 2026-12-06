@@ -279,6 +279,17 @@ def add_line(conn: sqlite3.Connection, user: sqlite3.Row, report_id: int, data: 
             f"以状态「{occ['line_status']}」有效占用，不能重复认领",
             code="receipt_occupied", details={"occupancy": occ},
         )
+    # 共票协议互斥：该原票已发起多人共票时，普通单人报销路径不得再认领（不能另开路径绕过协议）
+    shared_t = conn.execute("SELECT * FROM shared_tickets WHERE receipt_id=? AND status!='cancelled'",
+                            (receipt["id"],)).fetchone()
+    if shared_t:
+        raise ConflictError(
+            f"票据 {receipt['receipt_no']} 已纳入多人共票单 {shared_t['code']}（垫款人 "
+            f"{get_user(conn, shared_t['payer_user_id'])['name']}）；请在共票单中维护个人份额，"
+            f"不能在普通报销单重复认领同一张原票",
+            code="receipt_in_shared_ticket", details={"shared_ticket_id": shared_t["id"],
+                                                     "shared_ticket_code": shared_t["code"]},
+        )
     paid = int(data["paid_cents"])
     biz = int(data["business_cents"])
     priv = int(data["private_cents"])
@@ -679,6 +690,11 @@ def mark_payment_succeeded(conn: sqlite3.Connection, pay: sqlite3.Row, *, at: st
         status = "repaid" if repaid >= int(adj["amount_cents"]) else "partially_repaid"
         conn.execute("UPDATE adjustments SET repaid_cents=?, status=?, resolved_at=? WHERE id=?",
                      (repaid, status, ts if status == "repaid" else adj["resolved_at"], adj["id"]))
+    elif kind in ("shared_reimbursement", "shared_refund"):
+        # 多人共票付款：清算分录/退款事实由 shared 子系统处理（含各自审计链），此处直接返回
+        from . import shared as shared_svc
+        shared_svc.on_shared_payment_succeeded(conn, pay)
+        return pay
     audit(conn, actor_id=pay["executed_by"], actor_name="出纳/渠道模拟", action="payment.succeeded",
           entity_type="payment", entity_id=pay["id"], detail={"code": pay["code"], "gateway_ref": ref}, at=ts)
     return pay
